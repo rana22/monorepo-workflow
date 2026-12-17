@@ -12,8 +12,8 @@ PR base and `demo/FEATURE-1` as the shared feature branch. Each child has a
 - Each child repository needs the `SYNC_APP_ID` Actions variable and the
   `SYNC_APP_KEY` Actions secret. `SYNC_APP_KEY` is the App private key PEM;
   paste it into GitHub Settings, never into a file or chat.
-- The parent's `demo/integration-base` branch needs a ruleset requiring the
-  `child-status` check before the parent PR can merge.
+- The parent's `demo/integration-base` has an active ruleset requiring a pull
+  request and the `child-status` check before the parent PR can merge.
 - The app token's contents-write permission is not inherently restricted to
   a branch. Use a disposable demo app/repositories or restrict the app via a
   parent-branch ruleset; do not grant the app a bypass.
