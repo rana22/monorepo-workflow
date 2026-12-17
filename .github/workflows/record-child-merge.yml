@@ -1,0 +1,96 @@
+name: Record demo child merge
+
+on:
+  workflow_call:
+    secrets:
+      SYNC_APP_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  record:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.merged &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'demo/FEATURE-1' &&
+      github.event.pull_request.base.ref == 'demo/base' &&
+      (github.repository == 'rana22/submodule-tracking-demo-backend' ||
+       github.repository == 'rana22/submodule-tracking-demo-frontend')
+    runs-on: ubuntu-latest
+    env:
+      BRANCH: demo/FEATURE-1
+      CHILD_HEAD: ${{ github.event.pull_request.head.sha }}
+      MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+      CHILD_PR: ${{ github.event.pull_request.html_url }}
+    steps:
+      - name: Verify the parent feature PR is open
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          count=$(gh api --method GET repos/rana22/monorepo-workflow/pulls \
+            -f state=open -f "head=rana22:$BRANCH" -f base=demo/integration-base \
+            --jq '[.[] | select(.head.repo.full_name == .base.repo.full_name)] | length')
+          if [[ "$count" != 1 ]]; then
+            echo "::error::Expected one open same-repository demo parent PR; found $count."
+            exit 1
+          fi
+
+      - uses: actions/create-github-app-token@v2
+        id: app
+        with:
+          app-id: ${{ vars.SYNC_APP_ID }}
+          private-key: ${{ secrets.SYNC_APP_KEY }}
+          owner: rana22
+          repositories: monorepo-workflow
+          permission-contents: write
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rana22/monorepo-workflow
+          ref: demo/FEATURE-1
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Record exact child merge commit in parent
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=${GITHUB_REPOSITORY#rana22/}
+          path="apps/$repo"
+          if [[ ! "$CHILD_HEAD" =~ ^[0-9a-f]{40}$ || ! "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::Missing or invalid child commit SHA.'
+            exit 1
+          fi
+          git config user.name 'monorepo-demo-sync'
+          git config user.email 'monorepo-demo-sync@users.noreply.github.com'
+
+          for attempt in 1 2 3; do
+            git fetch --no-tags origin "refs/heads/$BRANCH"
+            git switch --detach FETCH_HEAD
+            entry=$(git ls-tree HEAD -- "$path")
+            read -r mode type pin _ <<< "$entry"
+            if [[ "$mode" != 160000 || "$type" != commit ]]; then
+              echo "::error::Missing gitlink for $path."
+              exit 1
+            fi
+            if [[ "$pin" == "$MERGE_SHA" ]]; then
+              echo "$path already records $MERGE_SHA."
+              exit 0
+            fi
+            if [[ "$pin" != "$CHILD_HEAD" ]]; then
+              echo "::error::$path records $pin, not merged PR head $CHILD_HEAD. Refusing to overwrite."
+              exit 1
+            fi
+            git update-index --cacheinfo "160000,$MERGE_SHA,$path"
+            git commit -m "demo: record merged $repo" -m "$CHILD_PR"
+            if git push origin "HEAD:refs/heads/$BRANCH"; then
+              exit 0
+            fi
+            sleep "$((attempt * 2))"
+          done
+          echo '::error::Could not update parent branch after three attempts.'
+          exit 1

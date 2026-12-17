@@ -1,0 +1,78 @@
+name: Demo child tracking
+
+on:
+  pull_request:
+    branches: [demo/integration-base]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  child-status:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require child PRs to be merged and recorded
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_REPO" == "$GITHUB_REPOSITORY" && "$HEAD_BRANCH" == demo/FEATURE-1 ]]
+          echo '| Child | PR | State | Parent pin |' >> "$GITHUB_STEP_SUMMARY"
+          echo '|---|---|---|---|' >> "$GITHUB_STEP_SUMMARY"
+          blocked=0
+
+          for repo in submodule-tracking-demo-backend submodule-tracking-demo-frontend; do
+            entry=$(git ls-tree "$HEAD_SHA" -- "apps/$repo")
+            read -r mode type pin _ <<< "$entry"
+            if [[ "$mode" != 160000 || "$type" != commit ]]; then
+              echo "::error::Missing gitlink for apps/$repo"
+              blocked=1
+              continue
+            fi
+
+            prs=$(gh api --method GET "repos/rana22/$repo/pulls" \
+              -f state=all -f "head=rana22:$HEAD_BRANCH" -f base=demo/base \
+              --jq '[.[] | select(.head.repo.full_name == .base.repo.full_name)]')
+            count=$(jq length <<< "$prs")
+            if [[ "$count" != 1 ]]; then
+              echo "| $repo | — | Expected one child PR; found $count | \`$pin\` |" >> "$GITHUB_STEP_SUMMARY"
+              blocked=1
+              continue
+            fi
+
+            number=$(jq -r '.[0].number' <<< "$prs")
+            pr=$(gh api "repos/rana22/$repo/pulls/$number")
+            read -r merged state child_head merge_sha url < <(
+              jq -r '[.merged, .state, .head.sha, (.merge_commit_sha // "-"), .html_url] | @tsv' <<< "$pr"
+            )
+            if [[ "$merged" == true && "$pin" == "$merge_sha" ]]; then
+              label='Merged and recorded'
+            elif [[ "$merged" == true ]]; then
+              label='Merged; parent pin not updated'
+              blocked=1
+            elif [[ "$state" == open && "$pin" == "$child_head" ]]; then
+              label='Open; in sync'
+              blocked=1
+            elif [[ "$state" == open ]]; then
+              label='Open; parent pin differs'
+              blocked=1
+            else
+              label='Closed without merging'
+              blocked=1
+            fi
+            echo "| $repo | [#$number]($url) | $label | \`$pin\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          if (( blocked )); then
+            echo '::error::All child PRs must be merged and recorded before merging the parent.'
+            exit 1
+          fi
