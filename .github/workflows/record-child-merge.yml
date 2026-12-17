@@ -60,7 +60,11 @@ jobs:
         run: |
           set -euo pipefail
           repo=${GITHUB_REPOSITORY#rana22/}
-          path="apps/$repo"
+          case "$repo" in
+            submodule-tracking-demo-backend) path=apps/backend ;;
+            submodule-tracking-demo-frontend) path=apps/frontend ;;
+            *) echo "::error::Unexpected child repository $repo"; exit 1 ;;
+          esac
           if [[ ! "$CHILD_HEAD" =~ ^[0-9a-f]{40}$ || ! "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo '::error::Missing or invalid child commit SHA.'
             exit 1

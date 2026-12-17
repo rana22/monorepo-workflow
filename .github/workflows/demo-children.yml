@@ -30,11 +30,14 @@ jobs:
           echo '|---|---|---|---|' >> "$GITHUB_STEP_SUMMARY"
           blocked=0
 
-          for repo in submodule-tracking-demo-backend submodule-tracking-demo-frontend; do
-            entry=$(git ls-tree "$HEAD_SHA" -- "apps/$repo")
+          for pair in \
+            'backend submodule-tracking-demo-backend' \
+            'frontend submodule-tracking-demo-frontend'; do
+            read -r app repo <<< "$pair"
+            entry=$(git ls-tree "$HEAD_SHA" -- "apps/$app")
             read -r mode type pin _ <<< "$entry"
             if [[ "$mode" != 160000 || "$type" != commit ]]; then
-              echo "::error::Missing gitlink for apps/$repo"
+              echo "::error::Missing gitlink for apps/$app"
               blocked=1
               continue
             fi
